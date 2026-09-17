@@ -3590,6 +3590,57 @@ async def test_iface_config_match_phys_binding(dbus, sysnet, nursery):
     assert res == 0
 
 
+async def _endpoint_binding_and_medium(dbus, sysnet, nursery, ifname,
+                                       phys_binding):
+    mctpd = MctpdWrapper(dbus, sysnet)
+    iface = mctpd.system.interfaces[0]
+    iface.name = ifname
+    iface.phys_binding = phys_binding
+    await mctpd.start_mctpd(nursery)
+
+    dev = mctpd.network.endpoints[0]
+    mctp = await mctpd_mctp_iface_obj(dbus, iface)
+    (_, _, path, _) = await mctp.call_setup_endpoint(dev.lladdr)
+
+    ep = await dbus.get_proxy_object(MCTPD_C, path)
+    binding = await ep.get_interface('xyz.openbmc_project.MCTP.Binding')
+    common = await ep.get_interface('xyz.openbmc_project.MCTP.Endpoint')
+    binding_type = await binding.get_binding_type()
+    medium_type = await common.get_medium_type()
+
+    res = await mctpd.stop_mctpd()
+    assert res == 0
+    return binding_type, medium_type
+
+
+async def test_endpoint_binding_type_from_kernel(dbus, sysnet, nursery):
+    """Kernel IFLA_MCTP_PHYS_BINDING wins over the interface-name heuristic"""
+    binding_type, medium_type = await _endpoint_binding_and_medium(
+        dbus, sysnet, nursery, "mctpi2c0", PhysicalBinding.PCIE_VDM
+    )
+    assert binding_type == "xyz.openbmc_project.MCTP.Binding.BindingTypes.PCIe"
+    assert medium_type == "xyz.openbmc_project.MCTP.Endpoint.MediaTypes.PCIe"
+
+
+async def test_endpoint_binding_type_unspec_is_spi(dbus, sysnet, nursery):
+    """Kernel UNSPEC binding (id 0) means SPI by convention, regardless of
+    interface name"""
+    binding_type, medium_type = await _endpoint_binding_and_medium(
+        dbus, sysnet, nursery, "mctpi2c0", PhysicalBinding.UNSPEC
+    )
+    assert binding_type == "xyz.openbmc_project.MCTP.Binding.BindingTypes.SPI"
+
+
+async def test_endpoint_binding_type_ifname_fallback(dbus, sysnet, nursery):
+    """Kernel binding ids mctpd doesn't recognise fall back to the
+    interface name"""
+    binding_type, medium_type = await _endpoint_binding_and_medium(
+        dbus, sysnet, nursery, "mctpi2c0", PhysicalBinding.UCIE
+    )
+    assert binding_type == "xyz.openbmc_project.MCTP.Binding.BindingTypes.SMBus"
+    assert medium_type == "xyz.openbmc_project.MCTP.Endpoint.MediaTypes.SMBus"
+
+
 async def test_iface_config_match_path_exact(dbus, sysnet, nursery):
     """Test that we can match an interface from an exact path"""
     config = """

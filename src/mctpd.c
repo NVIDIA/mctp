@@ -80,6 +80,7 @@ static int remove_bridged_peers(struct peer *bridge);
 static int add_interface_local(struct ctx *ctx, int ifindex);
 static int del_interface(struct link *link);
 static int rename_interface(struct ctx *ctx, struct link *link, int ifindex);
+static const char *binding_name_for_ifindex(const struct ctx *ctx, int ifindex);
 static int change_net_interface(struct ctx *ctx, int ifindex, uint32_t old_net);
 static int add_local_eid(struct ctx *ctx, uint32_t net, int eid);
 static int del_local_eid(struct ctx *ctx, uint32_t net, int eid);
@@ -1602,7 +1603,8 @@ static int handle_control_get_routing_table_entries(
 		/* Direct peer*/
 		const char *ifname =
 			mctp_nl_if_byindex(ctx->nl, target_peer->phys.ifindex);
-		const char *binding_str = get_binding_from_ifname(ifname);
+		const char *binding_str = binding_name_for_ifindex(
+			ctx, target_peer->phys.ifindex);
 		rt_entry->eid_range_size = 1;
 		rt_entry->starting_eid = target_peer->eid;
 		rt_entry->entry_type =
@@ -5811,16 +5813,27 @@ err:
 	return rc;
 }
 
+/* Kernel IFLA_MCTP_PHYS_BINDING is authoritative; if the driver reports an
+ * id we don't recognise, fall back to the interface-name heuristic.*/
+static const char *binding_name_for_ifindex(const struct ctx *ctx, int ifindex)
+{
+	uint8_t binding = mctp_nl_phys_binding_byindex(ctx->nl, ifindex);
+	const char *name = phy_transport_binding_to_string(binding);
+
+	if (strcmp(name, "Unknown") != 0)
+		return name;
+
+	return get_binding_from_ifname(mctp_nl_if_byindex(ctx->nl, ifindex));
+}
+
 /* Helper function to get binding type for a peer */
 static const char *get_peer_binding_type(const struct peer *peer)
 {
 	const char *binding_name = "Unknown";
 
-	/* Check interface name first */
 	if (peer->state == REMOTE && peer->phys.ifindex > 0) {
-		const char *ifname =
-			mctp_nl_if_byindex(peer->ctx->nl, peer->phys.ifindex);
-		binding_name = get_binding_from_ifname(ifname);
+		binding_name = binding_name_for_ifindex(peer->ctx,
+							peer->phys.ifindex);
 	} else if (peer->state == LOCAL) {
 		size_t num_ifs;
 		int *ifs = mctp_nl_if_list(peer->ctx->nl, &num_ifs);
@@ -5828,10 +5841,8 @@ static const char *get_peer_binding_type(const struct peer *peer)
 			for (size_t i = 0; i < num_ifs; i++) {
 				if (local_addr(peer->ctx, ifs[i]) ==
 				    peer->eid) {
-					const char *ifname = mctp_nl_if_byindex(
-						peer->ctx->nl, ifs[i]);
-					binding_name =
-						get_binding_from_ifname(ifname);
+					binding_name = binding_name_for_ifindex(
+						peer->ctx, ifs[i]);
 					break;
 				}
 			}
